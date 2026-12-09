@@ -1210,14 +1210,47 @@ async def on_app_command_error(
 
 if __name__ == "__main__":
 
-    if not TOKEN:
-        raise RuntimeError(
-            "DISCORD_TOKEN is missing from Railway Variables."
+    import traceback
+
+    try:
+        logging.info("====================================")
+        logging.info("LEGENDS SYSTEM-BOT STARTING")
+        logging.info("====================================")
+
+        if not TOKEN:
+            raise RuntimeError(
+                "DISCORD_TOKEN is missing from Altare Variables."
+            )
+
+        os.makedirs(DATA_DIR, exist_ok=True)
+
+        logging.info("DATA_DIR: %s", DATA_DIR)
+        logging.info("Starting Flask server...")
+
+        flask_thread = Thread(
+            target=run_flask,
+            daemon=True,
+            name="FlaskServer",
         )
 
-    Thread(
-        target=run_flask,
-        daemon=True,
-    ).start()
+        flask_thread.start()
 
+        logging.info("Flask server thread started.")
+        logging.info("Starting Discord bot...")
+
+        bot.run(TOKEN, log_handler=None)
+
+    except KeyboardInterrupt:
+        logging.info("Bot stopped manually.")
+
+    except Exception:
+        logging.critical(
+            "FATAL STARTUP ERROR:",
+            exc_info=True,
+        )
+        traceback.print_exc()
+        raise
+
+    finally:
+        logging.info("LEGENDS SYSTEM-BOT stopped.")
     bot.run(TOKEN)
