@@ -71,13 +71,14 @@ def health():
 
 
 def run_flask():
-    port = int(os.environ.get("PORT", "8080"))
+    server_port = int(os.getenv("SERVER_PORT", "8080"))
+
     app.run(
         host="0.0.0.0",
-        port=port,
-        use_reloader=False,
+        port=server_port,
+        debug=False,
+        use_reloader=False
     )
-
 
 # =========================================================
 # STATS DATA
