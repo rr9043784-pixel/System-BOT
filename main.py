@@ -1253,4 +1253,3 @@ if __name__ == "__main__":
 
     finally:
         logging.info("LEGENDS SYSTEM-BOT stopped.")
-    bot.run(TOKEN)
