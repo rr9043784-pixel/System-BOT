@@ -22,15 +22,15 @@ OWNER_ID = 1176149190192152626
 CLIENT_ID = os.getenv("DISCORD_CLIENT_ID", "")
 CLIENT_SECRET = os.getenv("DISCORD_CLIENT_SECRET", "")
 
-REDIRECT_URI = os.getenv(
-    "DISCORD_REDIRECT_URI",
-    "https://system-bot-production-1021.up.railway.app/announcement/callback"
-)
-
 BASE_URL = os.getenv(
     "ANNOUNCEMENT_BASE_URL",
-    "https://system-bot-production-1021.up.railway.app"
+    "https://ravjtkb77x.apps.bot-hosting.cloud"
 ).rstrip("/")
+
+REDIRECT_URI = os.getenv(
+    "DISCORD_REDIRECT_URI",
+    f"{BASE_URL}/announcement/callback"
+)
 
 DISCORD_API = "https://discord.com/api/v10"
 
@@ -238,7 +238,7 @@ async def setup(bot):
 
     if not web_app.secret_key:
         raise RuntimeError(
-            "FLASK_SECRET_KEY is missing from Railway Variables."
+            "FLASK_SECRET_KEY is missing from the hosting environment variables."
         )
 
     web_app.config.update(
@@ -328,11 +328,11 @@ async def setup(bot):
 
         except urllib.error.HTTPError:
             logger.exception("Discord OAuth2 HTTP error")
-            return "Discord OAuth2 failed. Check Railway logs.", 400
+            return "Discord OAuth2 failed. Check the hosting console logs.", 400
 
         except Exception:
             logger.exception("Discord OAuth2 callback failed")
-            return "Discord authentication failed. Check Railway logs.", 500
+            return "Discord authentication failed. Check the hosting console logs.", 500
 
     # LOGOUT
 
