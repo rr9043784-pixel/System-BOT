@@ -5,7 +5,6 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 import discord
-from discord import app_commands
 from discord.ext import commands
 
 # ============================================================
@@ -27,7 +26,7 @@ OWNER_ID = 1176149190192152626
 PURCHASE_ROLE_ID = 1574839275529306264
 CLAN_FORUM_ID = 1574839165231566949
 
-DATA_DIR = os.getenv("DATA_DIR", "/data")
+DATA_DIR = os.getenv("DATA_DIR", "data")
 os.makedirs(DATA_DIR, exist_ok=True)
 DB_PATH = os.path.join(DATA_DIR, "clans.db")
 
@@ -531,7 +530,7 @@ class ClanSettingsView(discord.ui.LayoutView):
             f"**Clan:** {clan['name']} (`{clan['tag']}`)\n"
             f"**Your rank:** {row['rank'].title() if row else 'Member'}\n"
             f"**Pending applications:** {pending}\n\n"
-            "Use `/clan applications` to review applications. Clan name, tag and color are currently set during registration."
+            "Use the Applications button to review and accept or reject applications. Clan name, tag and color are set during registration."
         )
         applications_button = discord.ui.Button(
             label="Applications", style=discord.ButtonStyle.primary, emoji="📨"
@@ -578,31 +577,36 @@ class ClanSettingsView(discord.ui.LayoutView):
         if not pending:
             return await interaction.response.send_message("There are no pending applications.", ephemeral=True)
         await interaction.response.send_message(
-            view=ClanTextView(
-                "📨 Pending Applications",
-                f"There are **{len(pending)}** pending application(s). Use `/clan applications` to review and accept or reject them."
-            ),
+            f"📨 Pending applications: **{len(pending)}**. Review the cards below.",
             ephemeral=True,
         )
+        for app in pending[:10]:
+            applicant = interaction.guild.get_member(app["user_id"]) if interaction.guild else None
+            mention = applicant.mention if applicant else f"User ID: `{app['user_id']}`"
+            embed = discord.Embed(
+                title=f"Application · {clan['name']}",
+                description=f"**Applicant:** {mention}\n\n**Message:**\n{app['message']}",
+                color=parse_color(clan["color"]),
+            )
+            await interaction.followup.send(
+                embed=embed,
+                view=ApplicationDecisionView(self.cog, app["id"]),
+                ephemeral=True,
+            )
 
 
 class ClanCommandsInfoView(ClanTextView):
     def __init__(self):
         super().__init__(
-            "📖 LEGENDS CLANS Commands",
-            "**Main panel**\n`!clan` — Post the interactive LEGENDS CLANS panel\n\n"
-            "**Member commands**\n"
-            "`/clan info` — View your clan level, XP, capacity, victories and color\n"
-            "`/clan members` — View the clan roster and member ranks\n"
-            "`/clan leaderboard` — View the server's top 10 clans\n\n"
-            "**Leadership commands**\n"
-            "`/clan applications` — Review pending applications\n"
-            "`/clan disband` — Disband your clan after confirmation (leader only)\n\n"
-            "**Panel buttons**\n"
-            "`Join Clan` — Browse clans and apply to join\n"
-            "`Leave Clan` — Leave your current clan (leaders must transfer leadership or disband)\n"
-            "`Settings` — Open leadership settings and applications\n"
-            "`Commands` — Show this command guide",
+            "📖 LEGENDS CLANS Panel Guide",
+            "Use `!clan` once to post the panel. All clan actions are available through buttons:\n\n"
+            "**Join Clan** — Browse clans and submit an application\n"
+            "**Leave Clan** — Leave your current clan (leaders cannot leave directly)\n"
+            "**My Clan** — View your clan level, XP, capacity, victories and color\n"
+            "**Members** — View your clan roster and member ranks\n"
+            "**Leaderboard** — View the server's top 10 clans\n"
+            "**Settings** — Leadership applications and disband controls\n"
+            "**Applications** — Accept or reject pending applications",
         )
 
 
@@ -627,10 +631,25 @@ class ClanHubView(discord.ui.LayoutView):
             label="Commands", style=discord.ButtonStyle.secondary, emoji="📖",
             custom_id="legends_clan:hub:commands",
         )
+        info_button = discord.ui.Button(
+            label="My Clan", style=discord.ButtonStyle.secondary, emoji="ℹ️",
+            custom_id="legends_clan:hub:info",
+        )
+        members_button = discord.ui.Button(
+            label="Members", style=discord.ButtonStyle.secondary, emoji="👥",
+            custom_id="legends_clan:hub:members",
+        )
+        leaderboard_button = discord.ui.Button(
+            label="Leaderboard", style=discord.ButtonStyle.secondary, emoji="🏆",
+            custom_id="legends_clan:hub:leaderboard",
+        )
         join_button.callback = self.join
         leave_button.callback = self.leave
         settings_button.callback = self.settings
         commands_button.callback = self.commands_info
+        info_button.callback = self.show_info
+        members_button.callback = self.show_members
+        leaderboard_button.callback = self.show_leaderboard
         self.add_item(discord.ui.Container(
             discord.ui.TextDisplay("# 🏰 LEGENDS CLANS"),
             discord.ui.TextDisplay(
@@ -638,8 +657,8 @@ class ClanHubView(discord.ui.LayoutView):
                 "Choose an action below to continue."
             ),
             discord.ui.Separator(),
-            discord.ui.ActionRow(join_button, leave_button),
-            discord.ui.ActionRow(settings_button, commands_button),
+            discord.ui.ActionRow(join_button, leave_button, info_button),
+            discord.ui.ActionRow(members_button, leaderboard_button, settings_button, commands_button),
         ))
 
     async def join(self, interaction: discord.Interaction):
@@ -684,6 +703,55 @@ class ClanHubView(discord.ui.LayoutView):
         if not rank or rank["rank"] not in ("leader", "moderator"):
             return await interaction.response.send_message("Only clan leaders and moderators can open management settings.", ephemeral=True)
         await interaction.response.send_message(view=ClanSettingsView(self.cog, clan, interaction.user.id), ephemeral=True)
+
+    async def show_info(self, interaction: discord.Interaction):
+        clan = self.cog.db.get_clan_for_user(interaction.user.id)
+        if not clan or clan["guild_id"] != interaction.guild_id:
+            return await interaction.response.send_message("You are not in a clan in this server.", ephemeral=True)
+        members = self.cog.db.members(clan["id"])
+        embed = discord.Embed(
+            title=f"{clan['name']} [{clan['tag']} ]",
+            description=(
+                f"**Level:** {clan['level']}\n**XP:** {clan['xp']}\n"
+                f"**Members:** {len(members)}/{capacity_for_level(clan['level'])}\n"
+                f"**Victories:** {clan['victories']}\n**Color:** `{clan['color']}`"
+            ),
+            color=parse_color(clan["color"]),
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    async def show_members(self, interaction: discord.Interaction):
+        clan = self.cog.db.get_clan_for_user(interaction.user.id)
+        if not clan or clan["guild_id"] != interaction.guild_id:
+            return await interaction.response.send_message("You are not in a clan in this server.", ephemeral=True)
+        rows = self.cog.db.members(clan["id"])
+        lines = []
+        for row in rows:
+            member = interaction.guild.get_member(row["user_id"])
+            display = member.mention if member else f"`{row['user_id']}`"
+            lines.append(f"**{row['rank'].title()}** — {display}")
+        await interaction.response.send_message(
+            view=ClanTextView(f"👥 {clan['name']} · Members", "\n".join(lines) if lines else "No members yet.", parse_color(clan["color"])),
+            ephemeral=True,
+        )
+
+    async def show_leaderboard(self, interaction: discord.Interaction):
+        if interaction.guild_id is None:
+            return await interaction.response.send_message("Use this panel inside the server.", ephemeral=True)
+        clans = self.cog.db.all(
+            "SELECT * FROM clans WHERE guild_id=? ORDER BY level DESC,xp DESC,victories DESC LIMIT 10",
+            (interaction.guild_id,),
+        )
+        if not clans:
+            return await interaction.response.send_message("No clans have been created yet.", ephemeral=True)
+        lines = [
+            f"**{index}.** `{row['tag']}` **{row['name']}** — Level {row['level']} · {row['xp']} XP"
+            for index, row in enumerate(clans, 1)
+        ]
+        await interaction.response.send_message(
+            embed=discord.Embed(title="🏆 LEGENDS CLANS Leaderboard", description="\n".join(lines), color=discord.Color.gold()),
+            ephemeral=True,
+        )
 
     async def commands_info(self, interaction: discord.Interaction):
         await interaction.response.send_message(view=ClanCommandsInfoView(), ephemeral=True)
@@ -897,174 +965,6 @@ class ApplicationDecisionView(discord.ui.View):
     @discord.ui.button(label="Reject", style=discord.ButtonStyle.danger, emoji="❌")
     async def reject(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self._decide(interaction, False)
-
-
-class ClanApplicationsCommand(app_commands.Group):
-    def __init__(self, cog):
-        super().__init__(name="applications", description="Review clan applications")
-        self.cog = cog
-
-    @app_commands.command(name="list", description="Show pending applications for your clan")
-    async def list_applications(self, interaction: discord.Interaction):
-        clan = self.cog.db.get_clan_for_user(interaction.user.id)
-        if not clan:
-            return await interaction.response.send_message("You are not in a clan.", ephemeral=True)
-        rank = self.cog.db.one(
-            "SELECT rank FROM clan_members WHERE clan_id=? AND user_id=?",
-            (clan["id"], interaction.user.id),
-        )
-        if not rank or rank["rank"] not in ("leader", "moderator"):
-            return await interaction.response.send_message("Only leadership can review applications.", ephemeral=True)
-
-        apps = self.cog.db.all(
-            "SELECT * FROM clan_applications WHERE clan_id=? AND status='pending' ORDER BY created_at",
-            (clan["id"],),
-        )
-        if not apps:
-            return await interaction.response.send_message("No pending applications.", ephemeral=True)
-
-        await interaction.response.send_message(
-            f"Pending applications: **{len(apps)}**. I will send each application below.",
-            ephemeral=True,
-        )
-        for app in apps[:10]:
-            user = interaction.guild.get_member(app["user_id"])
-            mention = user.mention if user else f"User ID: `{app['user_id']}`"
-            embed = discord.Embed(
-                title=f"Application · {clan['name']}",
-                description=f"**Applicant:** {mention}\n\n**Message:**\n{app['message']}",
-                color=parse_color(clan["color"]),
-            )
-            await interaction.followup.send(
-                embed=embed,
-                view=ApplicationDecisionView(self.cog, app["id"]),
-                ephemeral=True,
-            )
-
-
-class ClanCommands(commands.GroupCog, group_name="clan", group_description="LEGENDS CLANS commands"):
-    def __init__(self, cog):
-        super().__init__()
-        self.cog = cog
-
-    @app_commands.command(name="info", description="View your clan information")
-    async def info(self, interaction: discord.Interaction):
-        clan = self.cog.db.get_clan_for_user(interaction.user.id)
-        if not clan:
-            return await interaction.response.send_message("You are not in a clan.", ephemeral=True)
-        members = self.cog.db.members(clan["id"])
-        embed = discord.Embed(
-            title=f"{clan['name']} [{clan['tag']}]",
-            description=(
-                f"**Level:** {clan['level']}\n"
-                f"**XP:** {clan['xp']}\n"
-                f"**Members:** {len(members)}/{capacity_for_level(clan['level'])}\n"
-                f"**Victories:** {clan['victories']}\n"
-                f"**Color:** `{clan['color']}`"
-            ),
-            color=parse_color(clan["color"]),
-        )
-        await interaction.response.send_message(embed=embed, ephemeral=True)
-
-    @app_commands.command(name="members", description="View your clan member roster")
-    async def members(self, interaction: discord.Interaction):
-        clan = self.cog.db.get_clan_for_user(interaction.user.id)
-        if not clan or clan["guild_id"] != interaction.guild_id:
-            return await interaction.response.send_message(
-                "You are not in a clan in this server.", ephemeral=True
-            )
-        rows = self.cog.db.members(clan["id"])
-        lines = []
-        for row in rows:
-            member = interaction.guild.get_member(row["user_id"]) if interaction.guild else None
-            display = member.mention if member else f"`{row['user_id']}`"
-            lines.append(f"**{row['rank'].title()}** — {display}")
-        await interaction.response.send_message(
-            view=ClanTextView(
-                f"👥 {clan['name']} · Members",
-                "\n".join(lines) if lines else "No members yet.",
-                parse_color(clan["color"]),
-            ),
-            ephemeral=True,
-        )
-
-    @app_commands.command(name="disband", description="Disband your clan (leader only)")
-    async def disband(self, interaction: discord.Interaction):
-        clan = self.cog.db.get_clan_for_user(interaction.user.id)
-        if not clan or clan["guild_id"] != interaction.guild_id:
-            return await interaction.response.send_message(
-                "You are not in a clan in this server.", ephemeral=True
-            )
-        row = self.cog.db.one(
-            "SELECT rank FROM clan_members WHERE clan_id=? AND user_id=?",
-            (clan["id"], interaction.user.id),
-        )
-        if not row or row["rank"] != "leader":
-            return await interaction.response.send_message(
-                "Only the clan leader can disband the clan.", ephemeral=True
-            )
-        await interaction.response.send_message(
-            view=DisbandConfirmView(self.cog, clan["id"], interaction.user.id),
-            ephemeral=True,
-        )
-
-    @app_commands.command(name="leaderboard", description="View the top clans")
-    async def leaderboard(self, interaction: discord.Interaction):
-        clans = self.cog.db.all(
-            "SELECT * FROM clans WHERE guild_id=? ORDER BY level DESC,xp DESC,victories DESC LIMIT 10",
-            (interaction.guild_id,),
-        )
-        if not clans:
-            return await interaction.response.send_message("No clans have been created yet.", ephemeral=True)
-        lines = [
-            f"**{index}.** `{row['tag']}` **{row['name']}** — Level {row['level']} · {row['xp']} XP"
-            for index, row in enumerate(clans, 1)
-        ]
-        await interaction.response.send_message(
-            embed=discord.Embed(
-                title="🏆 LEGENDS CLANS Leaderboard",
-                description="\n".join(lines),
-                color=discord.Color.gold(),
-            ),
-            ephemeral=True,
-        )
-
-    @app_commands.command(name="applications", description="Review applications for your clan")
-    async def applications(self, interaction: discord.Interaction):
-        clan = self.cog.db.get_clan_for_user(interaction.user.id)
-        if not clan:
-            return await interaction.response.send_message("You are not in a clan.", ephemeral=True)
-        rank = self.cog.db.one(
-            "SELECT rank FROM clan_members WHERE clan_id=? AND user_id=?",
-            (clan["id"], interaction.user.id),
-        )
-        if not rank or rank["rank"] not in ("leader", "moderator"):
-            return await interaction.response.send_message("Only leadership can review applications.", ephemeral=True)
-        apps = self.cog.db.all(
-            "SELECT * FROM clan_applications WHERE clan_id=? AND status='pending' ORDER BY created_at",
-            (clan["id"],),
-        )
-        if not apps:
-            return await interaction.response.send_message("No pending applications.", ephemeral=True)
-        await interaction.response.send_message(
-            f"Pending applications: **{len(apps)}**. Review cards will follow.",
-            ephemeral=True,
-        )
-        for app in apps[:10]:
-            user = interaction.guild.get_member(app["user_id"])
-            embed = discord.Embed(
-                title=f"Application · {clan['name']}",
-                description=(
-                    f"**Applicant:** {user.mention if user else app['user_id']}\n\n"
-                    f"**Message:**\n{app['message']}"
-                ),
-                color=parse_color(clan["color"]),
-            )
-            await interaction.followup.send(
-                embed=embed,
-                view=ApplicationDecisionView(self.cog, app["id"]),
-                ephemeral=True,
-            )
 
 
 class ClanCog(commands.Cog):
@@ -1505,6 +1405,7 @@ class ClanCog(commands.Cog):
 
 
 async def setup(bot):
+    # Remove any previously registered /clan command from this bot's local tree.
+    bot.tree.remove_command("clan", type=discord.AppCommandType.chat_input)
     cog = ClanCog(bot)
     await bot.add_cog(cog)
-    await bot.add_cog(ClanCommands(cog))
