@@ -23,7 +23,7 @@ from discord.ext import commands, tasks
 OWNER_ID = 1176149190192152626
 LOG_CHANNEL_ID = 1523192981170159677
 
-DATA_DIR = "/data"
+DATA_DIR = os.getenv("DATA_DIR", "data")
 
 BAD_WORDS_FILE = os.path.join(DATA_DIR, "bad_words.json")
 WARNINGS_FILE = os.path.join(DATA_DIR, "automod_warnings.json")
