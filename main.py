@@ -172,18 +172,40 @@ bot.web_app = app
 # =========================================================
 
 async def set_bot_presence():
-    """Restore the saved activity and keep the bot's status set to Do Not Disturb."""
+    """Restore the saved activity and explicitly set Do Not Disturb."""
     try:
-        from status_bot import apply_saved_presence
+        from status_bot import load_status_config
 
-        await apply_saved_presence(bot)
-        saved_activity = bot.activity
+        config = load_status_config()
+        activity_types = {
+            "playing": discord.ActivityType.playing,
+            "watching": discord.ActivityType.watching,
+            "listening": discord.ActivityType.listening,
+            "competing": discord.ActivityType.competing,
+        }
 
+        activity_type = config.get("activity_type", "watching")
+        activity_text = str(config.get("activity_text", "🛠️ ➜ Developed by 𝗿𝘂𝗹𝗹𝘀𝗴")).strip()
+        saved_activity = None
+
+        if activity_type in activity_types and activity_text:
+            saved_activity = discord.Activity(
+                type=activity_types[activity_type],
+                name=activity_text[:128],
+            )
+
+        # Apply the activity and DND together. Do not read bot.activity after
+        # another change_presence call: that property may not reflect the
+        # just-restored activity in every discord.py version.
         await bot.change_presence(
             status=discord.Status.dnd,
             activity=saved_activity,
         )
-        logging.info("Bot presence set to DO NOT DISTURB; saved activity preserved.")
+        logging.info(
+            "Bot presence set to DO NOT DISTURB; activity type=%s, activity_set=%s.",
+            activity_type,
+            saved_activity is not None,
+        )
 
     except Exception:
         logging.exception("Failed to set DO NOT DISTURB bot presence")
