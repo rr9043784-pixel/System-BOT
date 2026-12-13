@@ -1,6 +1,9 @@
 import os
 import json
 import logging
+import ast
+import operator
+import math
 from threading import Thread
 from datetime import datetime, timezone
 
@@ -172,40 +175,18 @@ bot.web_app = app
 # =========================================================
 
 async def set_bot_presence():
-    """Restore the saved activity and explicitly set Do Not Disturb."""
+    """Restore the saved activity and keep the bot's status set to Do Not Disturb."""
     try:
-        from status_bot import load_status_config
+        from status_bot import apply_saved_presence
 
-        config = load_status_config()
-        activity_types = {
-            "playing": discord.ActivityType.playing,
-            "watching": discord.ActivityType.watching,
-            "listening": discord.ActivityType.listening,
-            "competing": discord.ActivityType.competing,
-        }
+        await apply_saved_presence(bot)
+        saved_activity = bot.activity
 
-        activity_type = config.get("activity_type", "watching")
-        activity_text = str(config.get("activity_text", "🛠️ ➜ Developed by 𝗿𝘂𝗹𝗹𝘀𝗴")).strip()
-        saved_activity = None
-
-        if activity_type in activity_types and activity_text:
-            saved_activity = discord.Activity(
-                type=activity_types[activity_type],
-                name=activity_text[:128],
-            )
-
-        # Apply the activity and DND together. Do not read bot.activity after
-        # another change_presence call: that property may not reflect the
-        # just-restored activity in every discord.py version.
         await bot.change_presence(
             status=discord.Status.dnd,
             activity=saved_activity,
         )
-        logging.info(
-            "Bot presence set to DO NOT DISTURB; activity type=%s, activity_set=%s.",
-            activity_type,
-            saved_activity is not None,
-        )
+        logging.info("Bot presence set to DO NOT DISTURB; saved activity preserved.")
 
     except Exception:
         logging.exception("Failed to set DO NOT DISTURB bot presence")
@@ -1561,6 +1542,163 @@ async def on_app_command_error(
 
     except (discord.HTTPException, discord.InteractionResponded):
         pass
+
+
+# =========================================================
+# /КАЛЬКУЛЯТОР — COMPONENTS V2
+# =========================================================
+
+_CALCULATOR_OPERATORS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.Mod: operator.mod,
+    ast.UAdd: operator.pos,
+    ast.USub: operator.neg,
+}
+
+
+def calculate_calculator_expression(expression: str) -> str:
+    # Safely evaluate basic arithmetic without eval().
+    if not expression or len(expression) > 90:
+        raise ValueError("Invalid expression.")
+
+    normalized = expression.replace("×", "*").replace("÷", "/").replace("−", "-")
+    tree = ast.parse(normalized, mode="eval")
+    if len(list(ast.walk(tree))) > 50:
+        raise ValueError("Expression is too complex.")
+
+    def evaluate(node):
+        if isinstance(node, ast.Expression):
+            return evaluate(node.body)
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+                if isinstance(node.value, int) and node.value.bit_length() > 256:
+                    raise ValueError("Number is too large.")
+                if isinstance(node.value, float) and not math.isfinite(node.value):
+                    raise ValueError("Invalid number.")
+                return node.value
+            raise ValueError("Only numbers are allowed.")
+        if isinstance(node, ast.BinOp):
+            operation = _CALCULATOR_OPERATORS.get(type(node.op))
+            if operation is None:
+                raise ValueError("Unsupported operation.")
+            result = operation(evaluate(node.left), evaluate(node.right))
+            if isinstance(result, int) and result.bit_length() > 512:
+                raise ValueError("Result is too large.")
+            if isinstance(result, float) and not math.isfinite(result):
+                raise ValueError("Result is out of range.")
+            return result
+        if isinstance(node, ast.UnaryOp):
+            operation = _CALCULATOR_OPERATORS.get(type(node.op))
+            if operation is None:
+                raise ValueError("Unsupported operation.")
+            return operation(evaluate(node.operand))
+        raise ValueError("Only basic arithmetic is supported.")
+
+    result = evaluate(tree)
+    if isinstance(result, float):
+        if not math.isfinite(result):
+            raise ValueError("Result is out of range.")
+        return f"{result:.10f}".rstrip("0").rstrip(".") or "0"
+    return str(result)
+
+
+class CalculatorView(discord.ui.LayoutView):
+    # Each user gets a private calculator panel.
+    def __init__(self, owner_id: int, expression: str = "", result_text: str = ""):
+        super().__init__(timeout=600)
+        self.owner_id = owner_id
+        self.expression = expression
+        self.result_text = result_text
+
+        container = discord.ui.Container(
+            discord.ui.TextDisplay(
+                "# 🧮 LEGENDS CALCULATOR\n"
+                "-# Basic arithmetic • Private calculator"
+            ),
+            discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.large),
+            discord.ui.TextDisplay(
+                "### Expression\n"
+                f"```{self.expression or '0'}```\n"
+                "### Result\n"
+                f"**{self.result_text or '—'}**"
+            ),
+            discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.large),
+            accent_colour=discord.Color.from_rgb(88, 101, 242),
+        )
+
+        rows = [
+            [("C", "clear", discord.ButtonStyle.danger), ("⌫", "back", discord.ButtonStyle.secondary), ("(", "(", discord.ButtonStyle.secondary), (")", ")", discord.ButtonStyle.secondary), ("÷", "÷", discord.ButtonStyle.primary)],
+            [("7", "7", discord.ButtonStyle.secondary), ("8", "8", discord.ButtonStyle.secondary), ("9", "9", discord.ButtonStyle.secondary), ("×", "×", discord.ButtonStyle.primary)],
+            [("4", "4", discord.ButtonStyle.secondary), ("5", "5", discord.ButtonStyle.secondary), ("6", "6", discord.ButtonStyle.secondary), ("−", "−", discord.ButtonStyle.primary)],
+            [("1", "1", discord.ButtonStyle.secondary), ("2", "2", discord.ButtonStyle.secondary), ("3", "3", discord.ButtonStyle.secondary), ("+", "+", discord.ButtonStyle.primary)],
+            [("0", "0", discord.ButtonStyle.secondary), (".", ".", discord.ButtonStyle.secondary), ("%", "%", discord.ButtonStyle.secondary), ("=", "equals", discord.ButtonStyle.success)],
+        ]
+
+        for row_data in rows:
+            action_row = discord.ui.ActionRow()
+            for label, value, style in row_data:
+                button = discord.ui.Button(label=label, style=style)
+
+                async def button_callback(interaction: discord.Interaction, selected=value):
+                    await self.handle_button(interaction, selected)
+
+                button.callback = button_callback
+                action_row.add_item(button)
+            container.add_item(action_row)
+
+        self.add_item(container)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.owner_id:
+            await interaction.response.send_message(
+                "❌ This calculator belongs to another user.",
+                ephemeral=True,
+            )
+            return False
+        return True
+
+    async def handle_button(self, interaction: discord.Interaction, value: str):
+        if value == "clear":
+            self.expression = ""
+            self.result_text = ""
+        elif value == "back":
+            self.expression = self.expression[:-1]
+            self.result_text = ""
+        elif value == "equals":
+            try:
+                self.result_text = calculate_calculator_expression(self.expression)
+                self.expression = self.result_text
+            except ZeroDivisionError:
+                self.result_text = "Cannot divide by zero."
+            except (ValueError, SyntaxError, OverflowError):
+                self.result_text = "Invalid expression."
+        else:
+            if len(self.expression) >= 90:
+                await interaction.response.send_message(
+                    "❌ The expression is too long. Press C to clear it.",
+                    ephemeral=True,
+                )
+                return
+            self.expression += value
+            self.result_text = ""
+
+        await interaction.response.edit_message(
+            view=CalculatorView(self.owner_id, self.expression, self.result_text)
+        )
+
+
+@bot.tree.command(
+    name="калькулятор",
+    description="Open the LEGENDS calculator",
+)
+async def calculator_command(interaction: discord.Interaction):
+    await interaction.response.send_message(
+        view=CalculatorView(interaction.user.id),
+        ephemeral=True,
+    )
 
 
 # =========================================================
