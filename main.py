@@ -172,15 +172,21 @@ bot.web_app = app
 # =========================================================
 
 async def set_bot_presence():
-    """Restore the presence saved by status_bot.py."""
+    """Restore the saved activity and keep the bot's status set to Do Not Disturb."""
     try:
         from status_bot import apply_saved_presence
 
         await apply_saved_presence(bot)
-        logging.info("Bot presence restored from status_data.json")
+        saved_activity = bot.activity
+
+        await bot.change_presence(
+            status=discord.Status.dnd,
+            activity=saved_activity,
+        )
+        logging.info("Bot presence set to DO NOT DISTURB; saved activity preserved.")
 
     except Exception:
-        logging.exception("Failed to restore saved bot presence")
+        logging.exception("Failed to set DO NOT DISTURB bot presence")
 
 
 # =========================================================
@@ -745,8 +751,6 @@ async def update_stats_for_guild(guild: discord.Guild):
 
 @tasks.loop(minutes=1)
 async def update_stats_message():
-    await set_bot_presence()
-
     guild_id = stats_data.get("guild_id")
 
     if not guild_id:
@@ -1010,40 +1014,373 @@ send_group = app_commands.Group(
 )
 
 
+class SendMessageEditorModal(discord.ui.Modal):
+    def __init__(self, panel):
+        super().__init__(title="Edit Message")
+        self.panel = panel
+
+        if panel.message_type == "normal":
+            self.body = discord.ui.TextInput(
+                label="Message text",
+                style=discord.TextStyle.paragraph,
+                placeholder="Write your message...",
+                max_length=4000,
+                required=True,
+                default=panel.body or None,
+            )
+            self.add_item(self.body)
+            return
+
+        self.title_input = discord.ui.TextInput(
+            label="Title",
+            placeholder="Optional title",
+            max_length=256,
+            required=False,
+            default=panel.title or None,
+        )
+        self.body = discord.ui.TextInput(
+            label="Description / content",
+            style=discord.TextStyle.paragraph,
+            placeholder="Write the main message...",
+            max_length=4000,
+            required=True,
+            default=panel.body or None,
+        )
+        self.color_input = discord.ui.TextInput(
+            label="Color (HEX, e.g. #5865F2)",
+            placeholder="#5865F2",
+            max_length=7,
+            required=False,
+            default=panel.color or "#5865F2",
+        )
+        self.image_input = discord.ui.TextInput(
+            label="Image URL (optional)",
+            placeholder="https://...",
+            max_length=500,
+            required=False,
+            default=panel.image_url or None,
+        )
+        self.footer_input = discord.ui.TextInput(
+            label="Footer (optional)",
+            placeholder="Footer text",
+            max_length=2048,
+            required=False,
+            default=panel.footer or None,
+        )
+        self.add_item(self.title_input)
+        self.add_item(self.body)
+        self.add_item(self.color_input)
+        self.add_item(self.image_input)
+        self.add_item(self.footer_input)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if self.panel.message_type == "normal":
+            self.panel.body = self.body.value.strip()
+        else:
+            self.panel.title = self.title_input.value.strip()
+            self.panel.body = self.body.value.strip()
+            self.panel.color = self.color_input.value.strip() or "#5865F2"
+            self.panel.image_url = self.image_input.value.strip()
+            self.panel.footer = self.footer_input.value.strip()
+
+        await interaction.response.edit_message(
+            embed=self.panel.make_panel_embed(),
+            view=self.panel,
+        )
+
+
+class SendCustomPrefixModal(discord.ui.Modal, title="Custom Message Prefix"):
+    prefix_input = discord.ui.TextInput(
+        label="Your prefix",
+        placeholder="LEGENDS:",
+        max_length=80,
+        required=True,
+    )
+
+    def __init__(self, panel):
+        super().__init__()
+        self.panel = panel
+        if panel.custom_prefix:
+            self.prefix_input.default = panel.custom_prefix
+
+    async def on_submit(self, interaction: discord.Interaction):
+        self.panel.custom_prefix = self.prefix_input.value.strip()
+        self.panel.prefix_mode = "custom"
+        await interaction.response.edit_message(
+            embed=self.panel.make_panel_embed(),
+            view=self.panel,
+        )
+
+
+class SendMessagePanelView(discord.ui.View):
+    def __init__(self, owner_id: int):
+        super().__init__(timeout=600)
+        self.owner_id = owner_id
+        self.channel = None
+        self.message_type = "normal"
+        self.prefix_mode = "bot"
+        self.custom_prefix = ""
+        self.body = ""
+        self.title = ""
+        self.color = "#5865F2"
+        self.image_url = ""
+        self.footer = ""
+
+        channel_select = discord.ui.ChannelSelect(
+            placeholder="Choose a destination channel",
+            channel_types=[discord.ChannelType.text, discord.ChannelType.news],
+            min_values=1,
+            max_values=1,
+            row=0,
+        )
+        channel_select.callback = self.channel_selected
+        self.add_item(channel_select)
+
+        type_select = discord.ui.Select(
+            placeholder="Choose message type",
+            options=[
+                discord.SelectOption(label="Normal Message", value="normal", description="Plain text message"),
+                discord.SelectOption(label="Embed", value="embed", description="Rich embed with title, color and image"),
+                discord.SelectOption(label="Component V2", value="v2", description="Modern container-based message"),
+            ],
+            row=1,
+        )
+        type_select.callback = self.type_selected
+        self.add_item(type_select)
+
+        prefix_select = discord.ui.Select(
+            placeholder="Choose message prefix",
+            options=[
+                discord.SelectOption(label="BOT:", value="bot", description="Add BOT: before the message"),
+                discord.SelectOption(label="No Prefix", value="none", description="Send without a prefix"),
+                discord.SelectOption(label="Custom", value="custom", description="Use your own prefix"),
+            ],
+            row=2,
+        )
+        prefix_select.callback = self.prefix_selected
+        self.add_item(prefix_select)
+
+        edit_button = discord.ui.Button(label="Edit Content", emoji="✏️", style=discord.ButtonStyle.primary, row=3)
+        edit_button.callback = self.edit_content
+        self.add_item(edit_button)
+
+        custom_button = discord.ui.Button(label="Custom Prefix", emoji="🏷️", style=discord.ButtonStyle.secondary, row=3)
+        custom_button.callback = self.edit_custom_prefix
+        self.add_item(custom_button)
+
+        preview_button = discord.ui.Button(label="Preview", emoji="👁️", style=discord.ButtonStyle.secondary, row=3)
+        preview_button.callback = self.preview_message
+        self.add_item(preview_button)
+
+        send_button = discord.ui.Button(label="Send", emoji="📨", style=discord.ButtonStyle.success, row=4)
+        send_button.callback = self.send_message
+        self.add_item(send_button)
+
+        cancel_button = discord.ui.Button(label="Cancel", emoji="✖️", style=discord.ButtonStyle.danger, row=4)
+        cancel_button.callback = self.cancel
+        self.add_item(cancel_button)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.owner_id:
+            await interaction.response.send_message(
+                "❌ This control panel belongs to the bot owner.",
+                ephemeral=True,
+            )
+            return False
+        return True
+
+    def prefix_text(self) -> str:
+        if self.prefix_mode == "bot":
+            return "**BOT:** "
+        if self.prefix_mode == "custom" and self.custom_prefix:
+            return f"**{self.custom_prefix}** "
+        return ""
+
+    def make_panel_embed(self) -> discord.Embed:
+        channel_text = self.channel.mention if self.channel else "Not selected"
+        type_names = {"normal": "Normal Message", "embed": "Embed", "v2": "Component V2"}
+        prefix_names = {"bot": "BOT:", "none": "No Prefix", "custom": self.custom_prefix or "Custom (not configured)"}
+        content_status = "Configured" if self.body else "Not configured"
+
+        embed = discord.Embed(
+            title="📨 Send Message — Control Panel",
+            description=(
+                "Configure your message below, preview it, then press **Send**.\n\n"
+                "**Destination:** " + channel_text + "\n"
+                "**Message type:** " + type_names[self.message_type] + "\n"
+                "**Prefix:** " + prefix_names[self.prefix_mode] + "\n"
+                "**Content:** " + content_status
+            ),
+            color=discord.Color.blurple(),
+        )
+        embed.set_footer(text="Only the bot owner can use this panel.")
+        return embed
+
+    async def channel_selected(self, interaction: discord.Interaction):
+        select = next(item for item in self.children if isinstance(item, discord.ui.ChannelSelect))
+        self.channel = select.values[0]
+        await interaction.response.edit_message(embed=self.make_panel_embed(), view=self)
+
+    async def type_selected(self, interaction: discord.Interaction):
+        select = next(item for item in self.children if isinstance(item, discord.ui.Select) and any(o.value == "normal" for o in item.options))
+        self.message_type = select.values[0]
+        await interaction.response.edit_message(embed=self.make_panel_embed(), view=self)
+
+    async def prefix_selected(self, interaction: discord.Interaction):
+        select = next(item for item in self.children if isinstance(item, discord.ui.Select) and any(o.value == "bot" for o in item.options))
+        self.prefix_mode = select.values[0]
+        await interaction.response.edit_message(embed=self.make_panel_embed(), view=self)
+
+    async def edit_content(self, interaction: discord.Interaction):
+        await interaction.response.send_modal(SendMessageEditorModal(self))
+
+    async def edit_custom_prefix(self, interaction: discord.Interaction):
+        await interaction.response.send_modal(SendCustomPrefixModal(self))
+
+    def build_embed(self):
+        try:
+            raw = self.color.strip().replace("#", "")
+            color_value = int(raw, 16) if raw else 0x5865F2
+            if len(raw) != 6:
+                raise ValueError
+        except ValueError:
+            raise ValueError("Color must be a HEX value such as #5865F2.")
+
+        embed = discord.Embed(
+            title=self.title or None,
+            description=self.body or None,
+            color=discord.Color(color_value),
+        )
+        if self.image_url:
+            embed.set_image(url=self.image_url)
+        if self.footer:
+            embed.set_footer(text=self.footer)
+        return embed
+
+    def build_v2_view(self):
+        view = discord.ui.LayoutView(timeout=None)
+        container = discord.ui.Container()
+        prefix = self.prefix_text().replace("**", "")
+        if prefix:
+            container.add_item(discord.ui.TextDisplay(f"**{prefix}**"))
+        if self.title:
+            container.add_item(discord.ui.TextDisplay(f"# {self.title}"))
+        if self.body:
+            container.add_item(discord.ui.TextDisplay(self.body))
+        if self.footer:
+            container.add_item(discord.ui.Separator())
+            container.add_item(discord.ui.TextDisplay(f"-# {self.footer}"))
+        if not self.title and not self.body and not self.footer:
+            container.add_item(discord.ui.TextDisplay("No content configured."))
+        try:
+            raw = self.color.strip().replace("#", "")
+            if len(raw) == 6:
+                container.accent_colour = discord.Color(int(raw, 16))
+        except ValueError:
+            pass
+        view.add_item(container)
+        return view
+
+    async def preview_message(self, interaction: discord.Interaction):
+        if not self.body:
+            await interaction.response.send_message("❌ Add message content first using **Edit Content**.", ephemeral=True)
+            return
+        try:
+            if self.message_type == "normal":
+                await interaction.response.send_message(
+                    self.prefix_text() + self.body,
+                    ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+            elif self.message_type == "embed":
+                await interaction.response.send_message(
+                    content=self.prefix_text() or None,
+                    embed=self.build_embed(),
+                    ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+            else:
+                await interaction.response.send_message(
+                    view=self.build_v2_view(),
+                    ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+        except ValueError as exc:
+            await interaction.response.send_message(f"❌ {exc}", ephemeral=True)
+
+    async def send_message(self, interaction: discord.Interaction):
+        if self.channel is None:
+            await interaction.response.send_message("❌ Choose a destination channel first.", ephemeral=True)
+            return
+        if not self.body:
+            await interaction.response.send_message("❌ Add message content first using **Edit Content**.", ephemeral=True)
+            return
+
+        try:
+            if self.message_type == "normal":
+                await self.channel.send(
+                    self.prefix_text() + self.body,
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+            elif self.message_type == "embed":
+                await self.channel.send(
+                    content=self.prefix_text() or None,
+                    embed=self.build_embed(),
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+            else:
+                await self.channel.send(
+                    view=self.build_v2_view(),
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+
+            for child in self.children:
+                child.disabled = True
+            await interaction.response.edit_message(
+                content="✅ Message sent successfully.",
+                embed=None,
+                view=self,
+            )
+        except discord.Forbidden:
+            await interaction.response.send_message(
+                "❌ I don't have permission to send messages in that channel.",
+                ephemeral=True,
+            )
+        except (discord.HTTPException, ValueError) as exc:
+            await interaction.response.send_message(
+                f"❌ Failed to send the message: {exc}",
+                ephemeral=True,
+            )
+
+    async def cancel(self, interaction: discord.Interaction):
+        for child in self.children:
+            child.disabled = True
+        await interaction.response.edit_message(
+            content="Message setup cancelled.",
+            embed=None,
+            view=self,
+        )
+
+
 @send_group.command(
     name="message",
-    description="Send a message to a channel",
-)
-@app_commands.describe(
-    text="Text to send",
-    channel="Channel where the message will be sent",
+    description="Open the message sending control panel",
 )
 @owner_only()
-async def send_message(
-    interaction: discord.Interaction,
-    text: str,
-    channel: discord.TextChannel,
-):
-
-    try:
-        await channel.send(f"**BOT:** {text}")
-
+async def send_message(interaction: discord.Interaction):
+    if interaction.guild is None:
         await interaction.response.send_message(
-            "Message sent successfully.",
+            "❌ Use this command inside a server.",
             ephemeral=True,
         )
+        return
 
-    except discord.Forbidden:
-        await interaction.response.send_message(
-            "❌ I don't have permission to send messages in that channel.",
-            ephemeral=True,
-        )
-
-    except discord.HTTPException:
-        await interaction.response.send_message(
-            "❌ Failed to send the message.",
-            ephemeral=True,
-        )
+    panel = SendMessagePanelView(interaction.user.id)
+    await interaction.response.send_message(
+        embed=panel.make_panel_embed(),
+        view=panel,
+        ephemeral=True,
+    )
 
 
 @send_group.command(
@@ -1092,7 +1429,6 @@ async def send_dms(
 
 
 bot.tree.add_command(send_group)
-
 
 # =========================================================
 # /clear message
