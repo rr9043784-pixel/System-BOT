@@ -1716,8 +1716,8 @@ class CalculatorView(discord.ui.LayoutView):
 
 
 @bot.tree.command(
-    name="калькулятор",
-    description="Open the LEGENDS calculator",
+    name="calculator",
+    description="Open the calculator",
 )
 async def calculator_command(interaction: discord.Interaction):
     await interaction.response.send_message(
