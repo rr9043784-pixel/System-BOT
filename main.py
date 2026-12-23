@@ -50,6 +50,7 @@ EXTENSIONS = [
     "rules",
     "economy",
     "clan",
+    "uno",
 ]
 
 logging.basicConfig(
